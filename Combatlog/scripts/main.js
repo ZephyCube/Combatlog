@@ -4,7 +4,7 @@ import {
     CommandPermissionLevel, CustomCommandStatus, CustomCommandParamType
 } from "@minecraft/server";
 import { ActionFormData, ModalFormData, FormCancelationReason } from "@minecraft/server-ui";
-import { announcePerms, announceModules, audit } from "./registry.js";
+import { announcePerms, announceModules, audit, hubPresent } from "./registry.js";
 
 // Combatlog (formerly ZephyCube AntiCombat / ZephyCube Combat). Stable API only.
 //  Combat tag: hitting or being hit by another player (damage that went through) puts both in combat for
@@ -708,7 +708,8 @@ announcePerms("Combatlog", [
     { tag: TAG_BYPASS, label: "Combat bypass: never combat tagged" },
     { tag: TAG_PVPDAY_BYPASS, label: "PvE-day PvP bypass: can hit and be hit on PvE days" },
 ]);
-announceModules("Combatlog", "zc:combatmodules", openSettings);
+// /zc:modules Combatlog <module> on|off (Essentials) reaches the same switches as /zc:combatmodules
+announceModules("Combatlog", "zc:combatmodules", openSettings, (mod, state, p) => setModule(mod, state, p).message);
 async function openPvpMenu(p) {
     if (!S.pvpDays) { say(p, "PvP / PvE days are not turned on on this server."); return; }
     const pend = pvpPending.get(p.id);
@@ -736,6 +737,24 @@ function statusText() {
         `; length ${S.seconds}s, ban ${S.banMinutes} min, spawn protection ${S.spawnProt}s, PvP days ${DAYS.filter((_, i) => S.pvpWeekdays[i]).join(", ") || "none"}`;
 }
 
+// one module on or off (state "" = just say its state; module "" = the status line). Used by /zc:combatmodules and by
+// /zc:modules Combatlog in Essentials.
+function setModule(mod, state, who) {
+    const cmd = hubPresent() ? "/zc:modules Combatlog" : "/zc:combatmodules";
+    if (mod === undefined || mod === null || mod === "") return { ok: true, message: `Combat: ${statusText()}. Use ${cmd} <module> on|off` };
+    const m = MODULES.find((x) => x.key === String(mod).toLowerCase());
+    if (!m) return { ok: false, message: `Unknown module "${mod}". Modules: ${MODULES.map((x) => x.key).join(", ")}` };
+    const s = String(state ?? "").toLowerCase();
+    if (s !== "on" && s !== "off") return { ok: true, message: `${m.key} is ${onOff(S[m.field])}. Use ${cmd} ${m.key} on|off` };
+    system.run(() => {
+        S[m.field] = s === "on";
+        saveSettings();
+        if (!S.combat) for (const q of world.getAllPlayers()) if (combat.has(q.id)) endCombat(q, false);
+    });
+    audit(who, `turned Combatlog module ${s}`, m.key);
+    return { ok: true, message: `Combat: ${m.key} is now ${onOff(s === "on")}.` };
+}
+
 system.beforeEvents.startup.subscribe((init) => {
     const reg = init.customCommandRegistry;
     reg.registerCommand({
@@ -746,21 +765,12 @@ system.beforeEvents.startup.subscribe((init) => {
         optionalParameters: [{ name: "module", type: CustomCommandParamType.String }, { name: "state", type: CustomCommandParamType.String }],
     }, (origin, mod, state) => {
         const src = origin.sourceEntity;
-        if (mod === undefined || mod === null || mod === "") {
-            if (isPlayer(src)) { system.run(() => { openSettings(src).catch(() => { }); }); return ok("Close the chat to open the combat settings."); }
-            return ok(`Combat: ${statusText()}`);
-        }
-        const m = MODULES.find((x) => x.key === String(mod).toLowerCase());
-        if (!m) return fail(`Unknown module "${mod}". Modules: ${MODULES.map((x) => x.key).join(", ")}`);
-        const s = String(state ?? "").toLowerCase();
-        if (s !== "on" && s !== "off") return ok(`${m.key} is ${onOff(S[m.field])}. Use /zc:combatmodules ${m.key} on|off`);
-        system.run(() => {
-            S[m.field] = s === "on";
-            saveSettings();
-            if (!S.combat) for (const q of world.getAllPlayers()) if (combat.has(q.id)) endCombat(q, false);
-        });
-        audit(src ?? origin.initiator, `turned Combatlog module ${s}`, m.key);
-        return ok(`Combat: ${m.key} is now ${onOff(s === "on")}.`);
+        // switched off while a pack with the central /zc:modules (Essentials) is installed
+        const hub = hubPresent();
+        if (hub) return fail(`/zc:combatmodules is off because ${hub} is installed. Use /zc:modules Combatlog${mod ? ` ${mod}${state ? ` ${state}` : ""}` : ""}`);
+        if ((mod === undefined || mod === null || mod === "") && isPlayer(src)) { system.run(() => { openSettings(src).catch(() => { }); }); return ok("Close the chat to open the combat settings."); }
+        const r = setModule(mod, state, src ?? origin.initiator);
+        return r.ok ? ok(r.message) : fail(r.message);
     });
 
     reg.registerCommand({

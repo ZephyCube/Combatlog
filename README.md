@@ -1,6 +1,6 @@
 <p align="center"><img src="logo.png" alt="ZephyCube" width="160"></p>
 
-# Combatlog v1.4.0
+# Combatlog v1.5.0
 
 Combat timer, anti combat log and PvP / PvE days. Stable Script API only (`@minecraft/server` 2.8.0, `@minecraft/server-ui` 2.0.0). No other pack needed. The anti combat log features follow "Anti Combat Log" by GamerDos (rewritten for this pack, no code copied).
 
@@ -9,14 +9,14 @@ Combat timer, anti combat log and PvP / PvE days. Stable Script API only (`@mine
 
 ## Install
 
-Download `Combatlog-v1.4.0-BP.mcaddon` (behavior pack; this add-on has no resource pack) or `Combatlog-v1.4.0.mcpack` from the Releases page and open it. Or install by hand: copy the `Combatlog` folder into your world's `behavior_packs` folder and add its `uuid` and `version` (from `manifest.json`) to the world's `world_behavior_packs.json`. Needs `@minecraft/server` 2.8.0 and `@minecraft/server-ui` 2.0.0.
+Download `Combatlog-v1.5.0-BP.mcaddon` (behavior pack; this add-on has no resource pack) or `Combatlog-v1.5.0.mcpack` from the Releases page and open it. Or install by hand: copy the `Combatlog` folder into your world's `behavior_packs` folder and add its `uuid` and `version` (from `manifest.json`) to the world's `world_behavior_packs.json`. Needs `@minecraft/server` 2.8.0 and `@minecraft/server-ui` 2.0.0.
 
 ## How it works
 * Hitting or being hit by another player (damage that went through) puts both players in combat for N seconds (default 20). Every new hit restarts the timer. With `mobs` on, hostile mobs start combat too.
 * Exempt from the combat tag: staff (tag `admin`, `moderator` or `mod`, or operator permission), players with the tag `zc:combat_bypass`, CrossBlades duelists and spectators. A staff attacker tags nobody.
 
 ## Features (modules)
-`/zc:combatmodules` opens the settings menu: page 1 lists the categories (Combat timer, Rules in combat, Combat logging, PvP / PvE days, Safezones, Item blacklist), page 2 the settings of one category; saving or closing it goes back to page 1. From the console it prints the settings. Its permission tags show up in the Essentials `/zc:perms` menu and its menu in `/zc:modules` (when Essentials is installed). `/zc:combatmodules <module> on|off` also works. Saved in the world.
+`/zc:combatmodules` opens the settings menu: page 1 lists the categories (Combat timer, Rules in combat, Combat logging, PvP / PvE days, Safezones, Item blacklist), page 2 the settings of one category; saving or closing it goes back to page 1. From the console it prints the settings. Its permission tags show up in the Essentials `/zc:perms` menu and its menu in `/zc:modules` (when Essentials is installed). `/zc:combatmodules <module> on|off` also works. Saved in the world. **With Essentials installed, `/zc:combatmodules` is switched off** (it answers with a pointer): use `/zc:modules Combatlog` for the menu and `/zc:modules Combatlog <module> on|off` instead.
 
 | Module | Default | What it does |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ A separate module for servers with PvP days and PvE days, off by default. In the
 ## Commands
 | Command | Who | Use |
 | --- | --- | --- |
-| `/zc:combatmodules [module] [on\|off]` | operators | Settings menu, or turn one module on or off |
+| `/zc:combatmodules [module] [on\|off]` | operators | Settings menu, or turn one module on or off (off while Essentials is installed: use `/zc:modules Combatlog`) |
 | `/zc:combat [on\|off]` | everyone | Your PvP switch for PvE days (menu, or on/off) |
 | `/zc:combatcheck` | everyone | Shows whether you are in combat or spawn protected, and your PvP state |
 | `/zc:relievesp` | everyone | Ends your spawn protection |
