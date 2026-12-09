@@ -1,15 +1,17 @@
 <p align="center"><img src="logo.png" alt="ZephyCube" width="160"></p>
 
-# Combatlog v1.7.0
+# Combatlog v1.7.1
 
 Combat timer, anti combat log and PvP / PvE days. Stable Script API only (`@minecraft/server` 2.12.0, `@minecraft/server-ui` 2.0.0). Needs Minecraft 1.26.70 or newer (since 1.6.0). No other pack needed. The anti combat log features follow "Anti Combat Log" by GamerDos (rewritten for this pack, no code copied).
 
 > [!NOTE]
 > This add-on is built for, and tuned specifically for, [WhitemaneSMP](https://whitemane.fun/). Every feature is a separate module: run `/zc:combatmodules` to open a menu where you can turn off anything you do not need (or use `/zc:combatmodules <module> off`).
 
+Chat messages from this add-on read `[!] Message` (no add-on name in front, since 1.7.1).
+
 ## Install
 
-Download `Combatlog-v1.7.0-BP.mcaddon` (behavior pack; this add-on has no resource pack) or `Combatlog-v1.7.0.mcpack` from the Releases page and open it. Or install by hand: copy the `Combatlog` folder into your world's `behavior_packs` folder and add its `uuid` and `version` (from `manifest.json`) to the world's `world_behavior_packs.json`. Needs `@minecraft/server` 2.12.0 and `@minecraft/server-ui` 2.0.0.
+Download `Combatlog-v1.7.1-BP.mcaddon` (behavior pack; this add-on has no resource pack) or `Combatlog-v1.7.1.mcpack` from the Releases page and open it. Or install by hand: copy the `Combatlog` folder into your world's `behavior_packs` folder and add its `uuid` and `version` (from `manifest.json`) to the world's `world_behavior_packs.json`. Needs `@minecraft/server` 2.12.0 and `@minecraft/server-ui` 2.0.0.
 
 ## How it works
 * Hitting or being hit by another player (damage that went through) puts both players in combat for N seconds (default 20). Every new hit restarts the timer. With `mobs` on, hostile mobs start combat too.
