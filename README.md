@@ -1,15 +1,15 @@
 <p align="center"><img src="logo.png" alt="ZephyCube" width="160"></p>
 
-# Combatlog v1.5.0
+# Combatlog v1.6.0
 
-Combat timer, anti combat log and PvP / PvE days. Stable Script API only (`@minecraft/server` 2.8.0, `@minecraft/server-ui` 2.0.0). No other pack needed. The anti combat log features follow "Anti Combat Log" by GamerDos (rewritten for this pack, no code copied).
+Combat timer, anti combat log and PvP / PvE days. Stable Script API only (`@minecraft/server` 2.12.0, `@minecraft/server-ui` 2.0.0). Needs Minecraft 1.26.70 or newer (since 1.6.0). No other pack needed. The anti combat log features follow "Anti Combat Log" by GamerDos (rewritten for this pack, no code copied).
 
 > [!NOTE]
 > This add-on is built for, and tuned specifically for, [WhitemaneSMP](https://whitemane.fun/). Every feature is a separate module: run `/zc:combatmodules` to open a menu where you can turn off anything you do not need (or use `/zc:combatmodules <module> off`).
 
 ## Install
 
-Download `Combatlog-v1.5.0-BP.mcaddon` (behavior pack; this add-on has no resource pack) or `Combatlog-v1.5.0.mcpack` from the Releases page and open it. Or install by hand: copy the `Combatlog` folder into your world's `behavior_packs` folder and add its `uuid` and `version` (from `manifest.json`) to the world's `world_behavior_packs.json`. Needs `@minecraft/server` 2.8.0 and `@minecraft/server-ui` 2.0.0.
+Download `Combatlog-v1.6.0-BP.mcaddon` (behavior pack; this add-on has no resource pack) or `Combatlog-v1.6.0.mcpack` from the Releases page and open it. Or install by hand: copy the `Combatlog` folder into your world's `behavior_packs` folder and add its `uuid` and `version` (from `manifest.json`) to the world's `world_behavior_packs.json`. Needs `@minecraft/server` 2.12.0 and `@minecraft/server-ui` 2.0.0.
 
 ## How it works
 * Hitting or being hit by another player (damage that went through) puts both players in combat for N seconds (default 20). Every new hit restarts the timer. With `mobs` on, hostile mobs start combat too.
@@ -29,10 +29,11 @@ Download `Combatlog-v1.5.0-BP.mcaddon` (behavior pack; this add-on has no resour
 | `no_teleport` | off | No ender pearls or chorus fruit in combat, and any jump of more than 20 blocks (or into another dimension) is sent back |
 | `crystal_pvp` | on | End crystals and respawn anchors are allowed in combat. Off: no end crystals on obsidian or bedrock, no respawn anchors outside the Nether |
 | `potions` | on | Potions are allowed in combat. Off: drinking or throwing potions is cancelled |
+| `no_freezing` | off | No throwing Ice Balls in combat, and the Freezing effect (from Ice Balls, Freezing arrows or Freezing potions) does not land on a player in combat |
 | `kill_logout` | on | A player who logs out while in combat is killed at once. If the player is already gone by then, they are killed when they next join (within 60 minutes) |
 | `drop_on_logout` | off | If a combat logger is already gone, their items and XP drop at the logout spot at once, and are taken from them when they join again (so nothing is doubled). The dropped items carry the tag `zc:keep_drop`, so ZephyCube Log's `anti_crash_drop` keeps them |
 | `safezones` | on | Safezones: boxes where players cannot be hurt by players (unless already in combat, so nobody can run into one to escape a fight) and/or where non-staff cannot break or place blocks |
-| `item_blacklist` | on | Blacklisted items are removed from every player's inventory and armor once a second (not from staff). The list starts empty |
+| `item_blacklist` | on | Blacklisted items are removed from every player's inventory, armor and cursor once a second (not from staff). Crafting one takes it away at once. Crafters (auto crafters) cannot make one either: when a crafter's grid would make a blacklisted item, its ingredients are dropped next to it (removed if they keep being fed back in), and a blacklisted item it already pushed out next to it or into a container touching it is removed. Crafters are found when a player places or opens one, and by a scan 16 blocks around players. The list starts empty |
 | `pvp_days` | off | PvP / PvE days, see below |
 
 Other settings (in the menu): combat length 5 to 300 seconds; ban after combat logging, 0 (off) to 10,080 minutes (a banned player who joins is kicked until it ends; staff are never kicked); spawn protection after being killed by a player, 0 (off) to 600 seconds, default 30.
@@ -76,7 +77,7 @@ A separate module for servers with PvP days and PvE days, off by default. In the
 Staff actions (settings menu changes, module switches, safezones added or removed, items put on or taken off the blacklist, and players killed or banned for combat logging) are sent to Essentials as the `zc:audit` script event, so they show up as STAFF lines in its logs viewer and, with its `console` module on, in the server console and ContentLog file. Without Essentials the pack writes the same line to the server console itself (`[Combatlog] STAFF <who> ...`).
 
 ## Saved data
-World properties `wc:settings` (the settings), `wc:pending` (combat loggers waiting for their next join), `wc:zones` (safezones), `wc:blacklist` (item blacklist), `wc:bans` (combat log bans). Player property `zc:pvp` (PvP switch).
+World properties `wc:settings` (the settings), `wc:pending` (combat loggers waiting for their next join), `wc:zones` (safezones), `wc:blacklist` (item blacklist), `wc:crafters` (crafters watched for blacklisted recipes), `wc:bans` (combat log bans). Player property `zc:pvp` (PvP switch).
 
 ## License
 

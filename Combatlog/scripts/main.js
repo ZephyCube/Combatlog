@@ -1,6 +1,6 @@
 import { tagged } from "./style.js";
 import {
-    world, system, EquipmentSlot, PlayerPermissionLevel, ItemStack,
+    world, system, EquipmentSlot, PlayerPermissionLevel, ItemStack, BlockVolume,
     CommandPermissionLevel, CustomCommandStatus, CustomCommandParamType
 } from "@minecraft/server";
 import { ActionFormData, ModalFormData, FormCancelationReason } from "@minecraft/server-ui";
@@ -19,6 +19,7 @@ const SKEY = "wc:settings";
 const PKEY = "wc:pending";           // players whose logout punishment waits for their next join: { name(lowercase): { t, clear } }
 const ZKEY = "wc:zones";             // safezones: [{ d, a: [x,y,z], b: [x,y,z], pvp, build }]
 const BKEY = "wc:blacklist";         // blacklisted item ids
+const CKEY = "wc:crafters";          // crafters watched for blacklisted recipes: ["dimension|x|y|z"]
 const BANKEY = "wc:bans";            // { player id: ban end (ms) }
 const TAG = "zc:combat";             // in combat (other packs can read it)
 const TAG_CLAIM = "zc:combat_noclaim"; // in combat AND claim entry blocked (AdminTools reads this)
@@ -34,7 +35,7 @@ const DEFAULTS = {
     // combat tag
     combat: true, seconds: 20, countdown: true, reminder: false, reminderEvery: 60, mobs: false, claimBlock: true,
     // rules while in combat
-    elytra: true, noTeleport: false, crystals: true, potions: true,
+    elytra: true, noTeleport: false, crystals: true, potions: true, noFreeze: false,
     // combat logging
     killLogout: true, dropOnLogout: false, banMinutes: 0, spawnProt: 30,
     // areas and items
@@ -54,10 +55,11 @@ const MODULES = [
     { key: "no_teleport", field: "noTeleport", label: "no ender pearls, chorus fruit or teleporting in combat" },
     { key: "crystal_pvp", field: "crystals", label: "end crystals and respawn anchors allowed in combat" },
     { key: "potions", field: "potions", label: "potions allowed in combat" },
+    { key: "no_freezing", field: "noFreeze", label: "no Ice Balls in combat, and Freezing (Ice Balls, Freezing arrows and potions) does not land on players in combat" },
     { key: "kill_logout", field: "killLogout", label: "logging out in combat kills the player" },
     { key: "drop_on_logout", field: "dropOnLogout", label: "a combat logger's items drop where they logged out, at once" },
     { key: "safezones", field: "safezones", label: "safezones (no PvP and/or no building inside)" },
-    { key: "item_blacklist", field: "blacklist", label: "blacklisted items are removed from inventories" },
+    { key: "item_blacklist", field: "blacklist", label: "blacklisted items are removed from inventories and cannot be crafted (crafting table or crafter)" },
     { key: "pvp_days", field: "pvpDays", label: "PvP / PvE days with a per-player PvP switch (/zc:combat)" },
 ];
 
@@ -85,10 +87,12 @@ function writeJson(key, v, empty) { try { world.setDynamicProperty(key, empty ? 
 
 let zones = [];
 let blacklist = [];
+let crafters = new Set();
 system.run(() => {
     loadSettings();
     zones = readJson(ZKEY, []).filter((z) => z && Array.isArray(z.a) && Array.isArray(z.b));
     blacklist = readJson(BKEY, []).filter((x) => typeof x === "string");
+    crafters = new Set(readJson(CKEY, []).filter((x) => typeof x === "string"));
 });
 const saveZones = () => writeJson(ZKEY, zones, zones.length === 0);
 const saveBlacklist = () => writeJson(BKEY, blacklist, blacklist.length === 0);
@@ -150,6 +154,7 @@ function tagCombat(p) {
         if (S.elytra) extra.push("elytras are off");
         if (S.noTeleport) extra.push("no teleporting");
         if (!S.potions) extra.push("no potions");
+        if (S.noFreeze) extra.push("no freezing");
         if (!S.crystals) extra.push("no crystal PvP");
         if (S.claimBlock) extra.push("you cannot enter claims");
         if (S.killLogout) extra.push("logging out kills you");
@@ -296,9 +301,20 @@ world.beforeEvents.itemUse.subscribe((ev) => {
         if (S.elytra && (isElytra(ev.itemStack) || (id === "minecraft:firework_rocket" && p.isGliding))) why = "You cannot use elytras in combat.";
         else if (S.noTeleport && (id === "minecraft:ender_pearl" || id === "minecraft:chorus_fruit")) why = "You cannot teleport in combat.";
         else if (!S.potions && id.includes("potion")) why = "You cannot use potions in combat.";
+        else if (S.noFreeze && id === "minecraft:ice_ball") why = "You cannot throw Ice Balls in combat.";
         if (!why) return;
         ev.cancel = true;
         system.run(() => sayOnce(p, "use", `§c${why}`, 20));
+    } catch { }
+});
+// Freezing (26.70: Ice Balls, Freezing arrows and potions) does not land on a player in combat
+world.beforeEvents.effectAdd.subscribe((ev) => {
+    try {
+        if (!S.combat || !S.noFreeze || String(ev.effectType).replace("minecraft:", "") !== "freezing") return;
+        const p = ev.entity;
+        if (p?.typeId !== "minecraft:player" || !inCombat(p)) return;
+        ev.cancel = true;
+        system.run(() => sayOnce(p, "freeze", "§cFreezing is off in combat.", 100));
     } catch { }
 });
 world.beforeEvents.playerInteractWithBlock.subscribe((ev) => {
@@ -415,26 +431,142 @@ world.afterEvents.playerSpawn.subscribe((ev) => {
 });
 
 // blacklisted items are removed (not from staff)
+const bannedMsg = (id) => `§c${String(id).replace("minecraft:", "")} is not allowed on this server and was removed.`;
+function sweepPlayer(p, ids) {
+    try {
+        if (isStaff(p)) return;
+        const inv = p.getComponent("minecraft:inventory")?.container;
+        if (inv) {
+            for (let i = 0; i < inv.size; i++) {
+                const it = inv.getItem(i);
+                if (it && ids.has(it.typeId)) { inv.setItem(i, undefined); sayOnce(p, "blacklist", bannedMsg(it.typeId)); }
+            }
+        }
+        const eq = p.getComponent("minecraft:equippable");
+        for (const slot of [EquipmentSlot.Head, EquipmentSlot.Chest, EquipmentSlot.Legs, EquipmentSlot.Feet, EquipmentSlot.Offhand]) {
+            const it = eq?.getEquipment(slot);
+            if (it && ids.has(it.typeId)) { eq.setEquipment(slot, undefined); sayOnce(p, "blacklist", bannedMsg(it.typeId)); }
+        }
+        // an item held on the cursor (just taken out of a crafting grid, for example)
+        const cur = p.getComponent("minecraft:cursor_inventory");
+        const held = cur?.item;
+        if (held && ids.has(held.typeId)) { cur.clear(); sayOnce(p, "blacklist", bannedMsg(held.typeId)); }
+    } catch { }
+}
 system.runInterval(() => {
     if (!S.blacklist || blacklist.length === 0) return;
     const ids = new Set(blacklist);
-    for (const p of world.getAllPlayers()) {
-        try {
-            if (isStaff(p)) continue;
-            const inv = p.getComponent("minecraft:inventory")?.container;
-            if (!inv) continue;
-            for (let i = 0; i < inv.size; i++) {
-                const it = inv.getItem(i);
-                if (it && ids.has(it.typeId)) { inv.setItem(i, undefined); sayOnce(p, "blacklist", `§c${it.typeId.replace("minecraft:", "")} is not allowed on this server and was removed.`); }
+    for (const p of world.getAllPlayers()) sweepPlayer(p, ids);
+}, 20);
+
+// crafting a blacklisted item: taken away at once (crafting table, stonecutter, smithing table...).
+// The event only exists from @minecraft/server 2.12.0 (Bedrock 26.70).
+world.afterEvents.playerCraftRecipe?.subscribe((ev) => {
+    try {
+        const p = ev.player, id = ev.itemStack?.typeId;
+        if (!S.blacklist || !id || !blacklist.includes(id) || isStaff(p)) return;
+        const ids = new Set(blacklist);
+        sweepPlayer(p, ids);
+        system.run(() => sweepPlayer(p, ids)); // the crafted stack can land on the cursor or in the inventory a tick later
+        sayOnce(p, "craft", `§c${id.replace("minecraft:", "")} is blacklisted on this server, so crafting it does nothing.`, 40);
+    } catch { }
+});
+
+// crafters (auto crafters) cannot make blacklisted items. Crafters are found when a player places or opens one,
+// and by a scan around one player every 2 seconds. Each watched crafter is checked every half second:
+// - if its grid would make a blacklisted item, the ingredients are taken out and dropped next to it;
+// - a blacklisted item it already pushed out (on the ground or in a container touching it) is removed.
+const CRAFTER = "minecraft:crafter";
+const CRAFTER_MAX = 1024;
+const SIDES = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+const ckey = (b) => `${b.dimension.id}|${b.location.x}|${b.location.y}|${b.location.z}`;
+let craftersDirty = false;
+function watchCrafter(b) {
+    try {
+        if (b?.typeId !== CRAFTER) return;
+        const k = ckey(b);
+        if (crafters.has(k)) return;
+        crafters.add(k);
+        if (crafters.size > CRAFTER_MAX) crafters.delete(crafters.values().next().value);
+        craftersDirty = true;
+    } catch { }
+}
+world.afterEvents.playerPlaceBlock.subscribe((ev) => { if (S.blacklist) watchCrafter(ev.block); });
+world.afterEvents.playerInteractWithBlock.subscribe((ev) => { if (S.blacklist) watchCrafter(ev.block); });
+let scanTurn = 0;
+system.runInterval(() => {
+    if (!S.blacklist || blacklist.length === 0) return;
+    const ps = world.getAllPlayers();
+    if (ps.length === 0) return;
+    const p = ps[scanTurn++ % ps.length];
+    try {
+        const d = p.dimension, l = p.location, r = 16;
+        const lo = Math.max(d.heightRange.min, Math.floor(l.y) - r), hi = Math.min(d.heightRange.max - 1, Math.floor(l.y) + r);
+        if (lo > hi) return;
+        const vol = new BlockVolume({ x: Math.floor(l.x) - r, y: lo, z: Math.floor(l.z) - r }, { x: Math.floor(l.x) + r, y: hi, z: Math.floor(l.z) + r });
+        const found = d.getBlocks(vol, { includeTypes: [CRAFTER] });
+        for (const loc of found.getBlockLocationIterator()) watchCrafter(d.getBlock(loc));
+    } catch { }
+}, 40);
+system.runInterval(() => { if (craftersDirty) { craftersDirty = false; writeJson(CKEY, [...crafters], crafters.size === 0); } }, 200);
+const crafterTrips = new Map(); // crafter key -> [tick, ...] of recent ingredient drops
+function tellNear(dim, loc, key, text) {
+    try { for (const p of dim.getPlayers({ location: loc, maxDistance: 12 })) sayOnce(p, key, text, 100); } catch { }
+}
+function airNextTo(b) {
+    for (const [x, y, z] of SIDES) {
+        try { const n = b.offset({ x, y, z }); if (n?.isAir) return n.location; } catch { }
+    }
+    return undefined;
+}
+function checkCrafter(k, ids) {
+    const [dimId, xs, ys, zs] = k.split("|");
+    let dim, b;
+    try { dim = world.getDimension(dimId); b = dim.getBlock({ x: Number(xs), y: Number(ys), z: Number(zs) }); } catch { return; }
+    if (!b) return; // chunk not loaded: keep it for later
+    if (b.typeId !== CRAFTER) { crafters.delete(k); craftersDirty = true; return; }
+    const c = { x: b.location.x + 0.5, y: b.location.y + 0.5, z: b.location.z + 0.5 };
+    // 1. its grid would make a blacklisted item: take the ingredients out
+    try {
+        const rp = b.getComponent("minecraft:recipe_processing");
+        const out = rp?.getOutputItem();
+        if (out && ids.has(out.typeId)) {
+            const t = system.currentTick, trips = (crafterTrips.get(k) ?? []).filter((x) => x > t - 1200);
+            trips.push(t);
+            crafterTrips.set(k, trips);
+            const spot = trips.length <= 3 ? airNextTo(b) : undefined; // fed back in a loop (or no room): delete them
+            for (let i = 0; i < rp.inputSlotCount; i++) {
+                const it = rp.getInputItem(i);
+                if (!it) continue;
+                rp.setInputItem(i, undefined);
+                if (spot) { try { dim.spawnItem(it, { x: spot.x + 0.5, y: spot.y + 0.2, z: spot.z + 0.5 }); } catch { } }
             }
-            const eq = p.getComponent("minecraft:equippable");
-            for (const slot of [EquipmentSlot.Head, EquipmentSlot.Chest, EquipmentSlot.Legs, EquipmentSlot.Feet, EquipmentSlot.Offhand]) {
-                const it = eq?.getEquipment(slot);
-                if (it && ids.has(it.typeId)) { eq.setEquipment(slot, undefined); sayOnce(p, "blacklist", `§c${it.typeId.replace("minecraft:", "")} is not allowed on this server and was removed.`); }
+            tellNear(dim, c, "crafter", `§c${out.typeId.replace("minecraft:", "")} is blacklisted on this server, so a crafter here cannot make it${spot ? ": its ingredients were dropped next to it" : " and its ingredients were removed"}.`);
+        }
+    } catch { }
+    // 2. a blacklisted item it already made: on the ground next to it, or in a container touching it
+    try {
+        for (const e of dim.getEntities({ type: "minecraft:item", location: c, maxDistance: 2.5 })) {
+            const it = e.getComponent("minecraft:item")?.itemStack;
+            if (it && ids.has(it.typeId)) { e.remove(); tellNear(dim, c, "crafter_out", bannedMsg(it.typeId)); }
+        }
+    } catch { }
+    for (const [x, y, z] of SIDES) {
+        try {
+            const box = b.offset({ x, y, z })?.getComponent("minecraft:inventory")?.container;
+            if (!box) continue;
+            for (let i = 0; i < box.size; i++) {
+                const it = box.getItem(i);
+                if (it && ids.has(it.typeId)) { box.setItem(i, undefined); tellNear(dim, c, "crafter_out", bannedMsg(it.typeId)); }
             }
         } catch { }
     }
-}, 20);
+}
+system.runInterval(() => {
+    if (!S.blacklist || blacklist.length === 0 || crafters.size === 0) return;
+    const ids = new Set(blacklist);
+    for (const k of [...crafters]) checkCrafter(k, ids);
+}, 10);
 
 // safezone outlines for players with the view tag
 system.runInterval(() => {
@@ -611,10 +743,11 @@ async function pageRules(p) {
         .toggle("Disable teleporting in combat", { defaultValue: S.noTeleport, tooltip: "No ender pearls or chorus fruit; any jump of more than 20 blocks is sent back" })
         .toggle("Allow crystal PvP in combat", { defaultValue: S.crystals, tooltip: "Off = no end crystals on obsidian/bedrock and no respawn anchors outside the Nether" })
         .toggle("Allow potions in combat", { defaultValue: S.potions })
+        .toggle("Disable freezing in combat", { defaultValue: S.noFreeze, tooltip: "No throwing Ice Balls, and the Freezing effect (Ice Balls, Freezing arrows and potions) does not land on players in combat" })
         .submitButton("Save");
     const v = values(await showForm(p, f));
-    if (v.length !== 4) return false;
-    [S.elytra, S.noTeleport, S.crystals, S.potions] = v.map((x) => x === true);
+    if (v.length !== 5) return false;
+    [S.elytra, S.noTeleport, S.crystals, S.potions, S.noFreeze] = v.map((x) => x === true);
     return true;
 }
 async function pageLogout(p) {
@@ -665,7 +798,7 @@ async function pageZones(p) {
 }
 async function pageBlacklist(p) {
     const f = new ModalFormData().title("Item blacklist")
-        .toggle("Remove blacklisted items", { defaultValue: S.blacklist, tooltip: "Checked every second for every player except staff" })
+        .toggle("Remove blacklisted items", { defaultValue: S.blacklist, tooltip: "Checked every second for every player except staff. Blacklisted items cannot be crafted either, at a crafting table or in a crafter" })
         .textField("Add an item", "e.g. minecraft:tnt", { defaultValue: "" })
         .dropdown("Remove an item from the list", ["Keep all", ...blacklist], { defaultValueIndex: 0 })
         .submitButton("Save");
