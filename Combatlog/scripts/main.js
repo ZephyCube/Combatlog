@@ -21,6 +21,10 @@ const ZKEY = "wc:zones";             // safezones: [{ d, a: [x,y,z], b: [x,y,z],
 const BKEY = "wc:blacklist";         // blacklisted item ids
 const CKEY = "wc:crafters";          // crafters watched for blacklisted recipes: ["dimension|x|y|z"]
 const BANKEY = "wc:bans";            // { player id: ban end (ms) }
+const BOUNTYKEY = "wc:bounties";     // { target name (lowercase): { name, items: [{ id, n, by }] } }
+const PAYKEY = "wc:payouts";         // items owed to players who were offline: { name (lowercase): [{ id, n }] }
+const STREAK_PROP = "zc:streak";     // player property: kills in a row
+const NPC_TAG = "zc:logger_npc";     // the stand-in a combat logger leaves behind
 const TAG = "zc:combat";             // in combat (other packs can read it)
 const TAG_CLAIM = "zc:combat_noclaim"; // in combat AND claim entry blocked (AdminTools reads this)
 const TAG_BYPASS = "zc:combat_bypass"; // never combat tagged
@@ -37,13 +41,15 @@ const DEFAULTS = {
     // rules while in combat
     elytra: true, noTeleport: false, crystals: true, potions: true, noFreeze: false,
     // combat logging
-    killLogout: true, dropOnLogout: false, banMinutes: 0, spawnProt: 30,
+    killLogout: true, dropOnLogout: false, banMinutes: 0, spawnProt: 30, loggerNpc: false, npcSeconds: 30,
+    // kill streaks and bounties
+    streaks: true, bounties: true,
     // areas and items
     safezones: true, blacklist: true,
     // PvP / PvE days
     pvpDays: false, pvpWeekdays: [false, false, false, false, false, false, false], tz: 8, toggleDelay: 30,
 };
-const LIMITS = { seconds: [5, 300], reminderEvery: [10, 300], banMinutes: [0, 10080], spawnProt: [0, 600], tz: [-12, 14], toggleDelay: [0, 120] };
+const LIMITS = { npcSeconds: [10, 300], seconds: [5, 300], reminderEvery: [10, 300], banMinutes: [0, 10080], spawnProt: [0, 600], tz: [-12, 14], toggleDelay: [0, 120] };
 // on/off switches, by the names used in /zc:combatmodules <module> on|off
 const MODULES = [
     { key: "combat", field: "combat", label: "combat timer (master switch: off = nobody is tagged and no combat rule applies)" },
@@ -58,6 +64,9 @@ const MODULES = [
     { key: "no_freezing", field: "noFreeze", label: "no Ice Balls in combat, and Freezing (Ice Balls, Freezing arrows and potions) does not land on players in combat" },
     { key: "kill_logout", field: "killLogout", label: "logging out in combat kills the player" },
     { key: "drop_on_logout", field: "dropOnLogout", label: "a combat logger's items drop where they logged out, at once" },
+    { key: "logger_npc", field: "loggerNpc", label: "a combat logger leaves a stand-in behind for N seconds: kill it to get their items (instead of the kill on logout)" },
+    { key: "kill_streaks", field: "streaks", label: "kill streaks are announced in chat (3, 5, 10, 15 ... kills in a row)" },
+    { key: "bounties", field: "bounties", label: "players put items on another player's head with /zc:bounty; whoever kills them gets the items" },
     { key: "safezones", field: "safezones", label: "safezones (no PvP and/or no building inside)" },
     { key: "item_blacklist", field: "blacklist", label: "blacklisted items are removed from inventories and cannot be crafted (crafting table or crafter)" },
     { key: "pvp_days", field: "pvpDays", label: "PvP / PvE days with a per-player PvP switch (/zc:combat)" },
@@ -157,7 +166,8 @@ function tagCombat(p) {
         if (S.noFreeze) extra.push("no freezing");
         if (!S.crystals) extra.push("no crystal PvP");
         if (S.claimBlock) extra.push("you cannot enter claims");
-        if (S.killLogout) extra.push("logging out kills you");
+        if (S.loggerNpc) extra.push("logging out leaves a stand-in that can be killed for your items");
+        else if (S.killLogout) extra.push("logging out kills you");
         say(p, `§cYou are in combat for ${S.seconds} seconds${extra.length ? ": " + extra.join(", ") : ""}.`);
     }
 }
@@ -616,13 +626,15 @@ function writeBans(o) {
 
 world.beforeEvents.playerLeave.subscribe(({ player }) => {
     try {
-        if (!S.combat || !S.killLogout || !inCombat(player) || exempt(player)) { combat.delete(player.id); return; }
+        if (!S.combat || !(S.killLogout || S.loggerNpc) || !inCombat(player) || exempt(player)) { combat.delete(player.id); return; }
         const name = player.name, id = player.id;
         const dimId = player.dimension.id, loc = { ...player.location };
         // copy what the player carries now, in case it has to be dropped here
         const items = [];
         let level = 0;
-        if (S.dropOnLogout) {
+        let hp = 20;
+        if (S.loggerNpc) { try { hp = Math.max(1, Math.ceil(player.getComponent("minecraft:health")?.currentValue ?? 20)); } catch { } }
+        if (S.dropOnLogout || S.loggerNpc) {
             try {
                 const inv = player.getComponent("minecraft:inventory")?.container;
                 if (inv) for (let i = 0; i < inv.size; i++) { const it = inv.getItem(i); if (it) items.push(it); }
@@ -634,6 +646,7 @@ world.beforeEvents.playerLeave.subscribe(({ player }) => {
             } catch { }
         }
         combat.delete(id);
+        if (S.loggerNpc) { system.run(() => spawnLoggerNpc({ name, id, dimId, loc, items, level, hp })); return; }
         system.run(() => {
             let killed = false;
             try { if (player.isValid) { player.kill(); killed = true; } } catch { }
@@ -658,6 +671,231 @@ world.beforeEvents.playerLeave.subscribe(({ player }) => {
         });
     } catch { }
 });
+// ---- combat logger stand-in (logger_npc): an armor stand named after the player stands where they logged out for
+// npcSeconds. Its health is the player's health at logout (hits are counted by the script, the stand itself never
+// breaks early). Killed in time: it drops everything the player carried (and XP), the player is cleared and killed when
+// they join again, and the ban (if set) applies. Still standing when the time is up, or the player joins again first:
+// it goes away and the player keeps everything. After a server restart any stand left over is removed.
+const npcs = new Map(); // stand entity id -> { entity, name, id, items, level, hp, until, equipped: Set<index> }
+const NPC_SLOTS = [EquipmentSlot.Head, EquipmentSlot.Chest, EquipmentSlot.Legs, EquipmentSlot.Feet];
+function spawnLoggerNpc(d) {
+    let e;
+    try { e = world.getDimension(d.dimId).spawnEntity("minecraft:armor_stand", d.loc); } catch { }
+    if (!e) { // no stand possible (chunk unloaded...): fall back to the kill on next join
+        const o = readPending(); o[d.name.toLowerCase()] = { t: Date.now(), clear: false }; writePending(o);
+        return;
+    }
+    try { e.addTag(NPC_TAG); } catch { }
+    // show the player's armor on the stand (the items are dropped by the script, not by the stand)
+    const equipped = new Set();
+    try {
+        const eq = e.getComponent("minecraft:equippable");
+        const armorIds = (it) => it?.typeId ?? "";
+        for (const [slot, part] of [[EquipmentSlot.Head, /helmet|_head|skull|turtle|pumpkin/], [EquipmentSlot.Chest, /chestplate|elytra/], [EquipmentSlot.Legs, /leggings/], [EquipmentSlot.Feet, /boots/]]) {
+            const i = d.items.findIndex((it, k) => !equipped.has(k) && part.test(armorIds(it)));
+            if (i >= 0) { try { eq?.setEquipment(slot, d.items[i]); equipped.add(i); } catch { } }
+        }
+    } catch { }
+    const n = { ...d, entity: e, until: Date.now() + S.npcSeconds * 1000, equipped };
+    npcs.set(e.id, n);
+    npcName(n);
+    audit(d.name, "logged out in combat", "", `left a stand-in for ${S.npcSeconds}s`);
+    try { world.sendMessage(tagged(`§c${d.name} logged out in combat. Their stand-in stays for ${S.npcSeconds}s: kill it to take their items.`)); } catch { }
+}
+function npcName(n) { try { n.entity.nameTag = `§c${n.name}§r §7(logged out)\n§c♥ ${Math.max(0, Math.ceil(n.hp))} §7${Math.max(0, Math.ceil((n.until - Date.now()) / 1000))}s`; } catch { } }
+function clearNpc(n) {
+    npcs.delete(n.entity.id);
+    try { const eq = n.entity.getComponent("minecraft:equippable"); for (const slot of NPC_SLOTS) eq?.setEquipment(slot, undefined); } catch { }
+    try { n.entity.remove(); } catch { }
+}
+function npcKilled(n, killer) {
+    const dim = n.entity.dimension, loc = { ...n.entity.location };
+    clearNpc(n);
+    try {
+        for (const it of n.items) { const e = dim.spawnItem(it, loc); try { e?.addTag("zc:keep_drop"); } catch { } }
+        for (let i = 0; i < Math.min(100, n.level * 7); i++) dim.spawnEntity("minecraft:xp_orb", loc);
+    } catch { }
+    const o = readPending(); o[n.name.toLowerCase()] = { t: Date.now(), clear: true }; writePending(o);
+    if (S.banMinutes > 0) { const b = readBans(); b[n.id] = Date.now() + S.banMinutes * 60000; writeBans(b); }
+    audit(n.name, "combat logger stand-in killed", killer?.name ?? "", S.banMinutes > 0 ? `banned for ${fmt(S.banMinutes * 60)}` : "");
+    try { world.sendMessage(tagged(`§c${n.name}'s stand-in was killed${killer?.name ? ` by ${killer.name}` : ""}: their items dropped${S.banMinutes > 0 ? ` and they are banned for ${fmt(S.banMinutes * 60)}` : ""}.`)); } catch { }
+    if (killer?.typeId === "minecraft:player") onPlayerKill(killer, { name: n.name, id: n.id });
+}
+world.beforeEvents.entityHurt.subscribe((ev) => {
+    const n = npcs.get(ev.hurtEntity?.id);
+    if (!n) return;
+    ev.cancel = true; // the stand never breaks by itself: its health is counted here
+    const dmg = Number(ev.damage) || 0, killer = ev.damageSource?.damagingEntity;
+    system.run(() => {
+        if (!npcs.has(n.entity.id)) return;
+        n.hp -= dmg;
+        if (n.hp <= 0) npcKilled(n, killer); else npcName(n);
+    });
+});
+world.afterEvents.entityDie.subscribe((ev) => { // /kill, the void...: the stand is gone, its armor may have dropped
+    const n = npcs.get(ev.deadEntity?.id);
+    if (!n) return;
+    n.items = n.items.filter((_, i) => !n.equipped.has(i));
+    npcKilled(n, ev.damageSource?.damagingEntity);
+});
+system.runInterval(() => {
+    const now = Date.now();
+    for (const n of [...npcs.values()]) {
+        if (!n.entity.isValid) { npcs.delete(n.entity.id); continue; } // unloaded or gone: the player keeps everything
+        if (now >= n.until) {
+            clearNpc(n);
+            try { world.sendMessage(tagged(`§e${n.name}'s stand-in survived: they keep their items.`)); } catch { }
+        } else npcName(n);
+    }
+}, 20);
+// left over from before a restart: remove (the player keeps their items)
+system.runTimeout(() => {
+    for (const id of ["minecraft:overworld", "minecraft:nether", "minecraft:the_end"]) {
+        try { for (const e of world.getDimension(id).getEntities({ tags: [NPC_TAG] })) if (!npcs.has(e.id)) { try { e.getComponent("minecraft:equippable") && NPC_SLOTS.forEach((sl) => e.getComponent("minecraft:equippable").setEquipment(sl, undefined)); } catch { } e.remove(); } } catch { }
+    }
+}, 100);
+world.afterEvents.playerSpawn.subscribe((ev) => { // back before the time ran out: the stand goes, nothing happens
+    if (!ev.initialSpawn) return;
+    for (const n of [...npcs.values()]) if (n.id === ev.player.id) { clearNpc(n); say(ev.player, "§eYou came back in time: your stand-in is gone and you keep your items."); }
+});
+
+// ---- kill streaks and bounties
+const STREAK_AT = (n) => n === 3 || n === 5 || (n >= 10 && n % 5 === 0);
+function getStreak(p) { try { return Number(p.getDynamicProperty(STREAK_PROP)) || 0; } catch { return 0; } }
+function setStreak(p, n) { try { p.setDynamicProperty(STREAK_PROP, n > 0 ? n : undefined); } catch { } }
+function readBounties() { const o = readJson(BOUNTYKEY, {}); return o && typeof o === "object" ? o : {}; }
+function readPayouts() { const o = readJson(PAYKEY, {}); return o && typeof o === "object" ? o : {}; }
+const bountyText = (b) => b.items.map((x) => `${x.n}x ${x.id.replace("minecraft:", "")}`).join(", ");
+function mergeItems(list, id, n, by) { const e = list.find((x) => x.id === id && x.by === by); if (e) e.n += n; else list.push({ id, n, by }); }
+// gives items, a stack at a time; what does not fit is dropped at the player's feet
+function giveItems(p, list) {
+    const inv = p.getComponent("minecraft:inventory")?.container;
+    for (const x of list) {
+        let left = x.n;
+        while (left > 0) {
+            let st;
+            try { st = new ItemStack(x.id, 1); st.amount = Math.min(left, st.maxAmount); } catch { break; }
+            left -= st.amount;
+            let rest = st;
+            try { rest = inv ? inv.addItem(st) : st; } catch { }
+            if (rest) { try { p.dimension.spawnItem(rest, p.location); } catch { } }
+        }
+    }
+}
+function onPlayerKill(killer, victim) {
+    // victim: a Player, or { name, id } for a combat logger's stand-in
+    if (S.streaks) {
+        const n = getStreak(killer) + 1;
+        setStreak(killer, n);
+        if (STREAK_AT(n)) { try { world.sendMessage(tagged(`§6${killer.name} is on a ${n} kill streak!`)); } catch { } }
+        if (typeof victim.setDynamicProperty === "function") {
+            const lost = getStreak(victim);
+            setStreak(victim, 0);
+            if (lost >= 3) { try { world.sendMessage(tagged(`§6${killer.name} ended ${victim.name}'s ${lost} kill streak.`)); } catch { } }
+        }
+    }
+    if (S.bounties) {
+        const all = readBounties(), k = victim.name.toLowerCase(), b = all[k];
+        if (b && b.items.length) {
+            delete all[k];
+            writeJson(BOUNTYKEY, all, Object.keys(all).length === 0);
+            giveItems(killer, b.items);
+            audit(killer, "claimed a bounty", victim.name, bountyText(b));
+            try { world.sendMessage(tagged(`§6${killer.name} claimed the bounty on ${victim.name}: ${bountyText(b)}.`)); } catch { }
+        }
+    }
+}
+world.afterEvents.entityDie.subscribe((ev) => {
+    try {
+        const v = ev.deadEntity;
+        if (v?.typeId !== "minecraft:player") return;
+        const k = ev.damageSource?.damagingEntity;
+        if (k?.typeId === "minecraft:player" && k.id !== v.id) onPlayerKill(k, v);
+        else if (S.streaks) setStreak(v, 0); // any other death ends the streak too
+    } catch { }
+});
+// refunds owed to players who were offline when a staff member cleared a bounty
+world.afterEvents.playerSpawn.subscribe((ev) => {
+    if (!ev.initialSpawn) return;
+    const all = readPayouts(), k = ev.player.name.toLowerCase();
+    if (!all[k]) return;
+    const list = all[k];
+    delete all[k];
+    writeJson(PAYKEY, all, Object.keys(all).length === 0);
+    system.runTimeout(() => { giveItems(ev.player, list); say(ev.player, "§eA bounty you paid for was cleared: your items were given back."); }, 40);
+});
+system.beforeEvents.startup.subscribe((init) => {
+    const reg = init.customCommandRegistry;
+    reg.registerEnum("zc:bountyaction", ["add", "list", "clear"]);
+    reg.registerCommand({
+        name: "zc:bounty",
+        description: "Bounties: add <player> (puts the stack in your hand on them) | list | clear <player> (staff, refunds)",
+        permissionLevel: CommandPermissionLevel.Any,
+        cheatsRequired: false,
+        mandatoryParameters: [{ name: "zc:bountyaction", type: CustomCommandParamType.Enum }],
+        optionalParameters: [{ name: "player", type: CustomCommandParamType.String }],
+    }, (origin, action, target) => {
+        const ok = (m) => ({ status: CustomCommandStatus.Success, message: tagged(m) });
+        const fail = (m) => ({ status: CustomCommandStatus.Failure, message: tagged(`§c${m}`) });
+        if (!S.bounties) return fail("Bounties are turned off.");
+        const src = origin.sourceEntity;
+        const all = readBounties();
+        if (action === "list") {
+            const rows = Object.values(all).filter((b) => b.items.length).map((b) => `§f${b.name}§7: ${bountyText(b)}`);
+            return ok(rows.length ? `§6Bounties:\n${rows.join("\n")}` : "There are no bounties.");
+        }
+        const name = String(target ?? "").trim();
+        if (!name) return fail(`Usage: /zc:bounty ${action} <player>`);
+        if (action === "clear") {
+            if (src?.typeId === "minecraft:player" && !isStaff(src)) return fail("Only staff can clear a bounty.");
+            const b = all[name.toLowerCase()];
+            if (!b) return fail(`There is no bounty on ${name}.`);
+            system.run(() => {
+                delete all[name.toLowerCase()];
+                writeJson(BOUNTYKEY, all, Object.keys(all).length === 0);
+                const pay = readPayouts();
+                const online = new Map(world.getAllPlayers().map((p) => [p.name.toLowerCase(), p]));
+                const per = {};
+                for (const x of b.items) (per[x.by] ??= []).push({ id: x.id, n: x.n });
+                for (const [by, list] of Object.entries(per)) {
+                    const p = online.get(by);
+                    if (p) { giveItems(p, list); say(p, `§eThe bounty on ${b.name} was cleared: your items were given back.`); }
+                    else (pay[by] ??= []).push(...list);
+                }
+                writeJson(PAYKEY, pay, Object.keys(pay).length === 0);
+            });
+            audit(src ?? origin.initiator, "cleared a bounty", b.name, bountyText(b));
+            return ok(`The bounty on ${b.name} was cleared and the items go back to who paid them.`);
+        }
+        // add
+        if (src?.typeId !== "minecraft:player") return fail("Only players can put up a bounty.");
+        const tp = world.getAllPlayers().find((p) => p.name.toLowerCase() === name.toLowerCase());
+        if (!tp) return fail(`${name} is not online.`);
+        if (tp.id === src.id) return fail("You cannot put a bounty on yourself.");
+        const inv = src.getComponent("minecraft:inventory")?.container;
+        const slot = src.selectedSlotIndex;
+        const it = inv?.getItem(slot);
+        if (!it) return fail("Hold the items you want to put up as the bounty.");
+        // only plain items are kept (a bounty is saved as item id + count): no enchantments, names, lore or damage
+        let plain = !it.nameTag && !(it.getLore?.() ?? []).length;
+        try { const en = it.getComponent("minecraft:enchantable"); if (en && en.getEnchantments().length) plain = false; } catch { }
+        try { if (it.getComponent("minecraft:durability")) plain = false; } catch { } // tools and armor
+        if (!plain || blacklist.includes(it.typeId)) return fail("Only plain stackable items (diamonds, emeralds, ingots...) can be a bounty: no tools, armor, enchanted or named items.");
+        const id = it.typeId, n = it.amount, by = src.name.toLowerCase(), tname = tp.name;
+        system.run(() => {
+            const cur = inv.getItem(slot);
+            if (!cur || cur.typeId !== id || cur.amount !== n) return; // changed in the meantime
+            inv.setItem(slot, undefined);
+            const a = readBounties();
+            const b = (a[tname.toLowerCase()] ??= { name: tname, items: [] });
+            mergeItems(b.items, id, n, by);
+            writeJson(BOUNTYKEY, a, false);
+            try { world.sendMessage(tagged(`§6${src.name} put ${n}x ${id.replace("minecraft:", "")} on ${tname}'s head. Bounty now: ${bountyText(b)}.`)); } catch { }
+        });
+        return ok(`Putting ${n}x ${id.replace("minecraft:", "")} on ${tname}.`);
+    });
+});
+
 world.afterEvents.playerLeave.subscribe((ev) => {
     combat.delete(ev.playerId); warned.delete(ev.playerId); lastPos.delete(ev.playerId); pvpPending.delete(ev.playerId);
     prot.delete(ev.playerId); killedByPlayer.delete(ev.playerId);
@@ -689,7 +927,7 @@ world.afterEvents.playerSpawn.subscribe((ev) => {
             delete o[k];
             writePending(o);
             const t = typeof entry === "number" ? entry : entry.t;
-            if (!S.killLogout || Date.now() - t >= PENDING_MAX_AGE) return;
+            if (!(S.killLogout || S.loggerNpc) || Date.now() - t >= PENDING_MAX_AGE) return;
             if (entry?.clear) { // the items were dropped when they left: take them away before the kill so nothing doubles
                 try { p.getComponent("minecraft:inventory")?.container?.clearAll(); } catch { }
                 try {
@@ -757,14 +995,28 @@ async function pageLogout(p) {
         .slider("Ban after combat logging (minutes, 0 = off)", 0, 1440, { valueStep: 5, defaultValue: Math.min(1440, S.banMinutes) })
         .textField("Or type the ban length in minutes", "e.g. 4320 for 3 days", { defaultValue: S.banMinutes > 1440 ? String(S.banMinutes) : "" })
         .slider("Spawn protection after a PvP death (seconds, 0 = off)", 0, 600, { valueStep: 10, defaultValue: S.spawnProt, tooltip: "Players cannot hurt you until it ends, you attack a player, or you use /zc:relievesp" })
+        .toggle("Leave a stand-in instead", { defaultValue: S.loggerNpc, tooltip: "A combat logger leaves a stand-in with their health. Killed in time: their items drop and they die when they join again. Survives: they keep everything" })
+        .slider("Stand-in stays (seconds)", 10, 300, { valueStep: 10, defaultValue: S.npcSeconds })
         .submitButton("Save");
     const v = values(await showForm(p, f));
-    if (v.length !== 5) return false;
+    if (v.length !== 7) return false;
+    S.loggerNpc = v[5] === true;
+    S.npcSeconds = clamp("npcSeconds", v[6]);
     S.killLogout = v[0] === true;
     S.dropOnLogout = v[1] === true;
     const typed = String(v[3] ?? "").trim();
     S.banMinutes = clamp("banMinutes", typed !== "" && Number.isFinite(Number(typed)) ? Number(typed) : v[2]);
     S.spawnProt = clamp("spawnProt", v[4]);
+    return true;
+}
+async function pageStreaks(p) {
+    const f = new ModalFormData().title("Kill streaks and bounties")
+        .toggle("Announce kill streaks", { defaultValue: S.streaks, tooltip: "3, 5, 10, 15 ... kills in a row, and who ended a streak" })
+        .toggle("Bounties", { defaultValue: S.bounties, tooltip: "/zc:bounty add <player> puts the stack in your hand on them; whoever kills them gets it. /zc:bounty list, /zc:bounty clear <player> (staff, refunds)" })
+        .submitButton("Save");
+    const v = values(await showForm(p, f));
+    if (v.length !== 2) return false;
+    [S.streaks, S.bounties] = v.map((x) => x === true);
     return true;
 }
 async function pageDays(p) {
@@ -818,6 +1070,7 @@ const PAGES = [
     { name: "PvP / PvE days", open: pageDays },
     { name: "Safezones", open: pageZones },
     { name: "Item blacklist", open: pageBlacklist },
+    { name: "Kill streaks and bounties", open: pageStreaks },
 ];
 // Page 1 lists the categories, page 2 is the settings of one category; saving or closing page 2 goes back to page 1.
 async function openSettings(p) {
