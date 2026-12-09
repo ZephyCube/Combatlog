@@ -4,7 +4,7 @@
     "name": "Combatlog",
     "description": "Combat timer, elytra lock and combat-log kill, with an on/off menu (/zc:combat).",
     "uuid": "00b8fb31-22d2-51b5-b146-c71bb9b19d0e",
-    "version": [1, 6, 0],
+    "version": [1,  7,  0],
     "min_engine_version": [1, 26, 70]
   },
   "modules": [
