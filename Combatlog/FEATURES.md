@@ -1,4 +1,4 @@
-# Combatlog 1.5.0
+# Combatlog 1.8.0
 
 Combat timer, anti combat log and PvP / PvE days. Stable Script API only (`@minecraft/server` 2.8.0, `@minecraft/server-ui` 2.0.0). No other pack needed. The anti combat log features follow "Anti Combat Log" by GamerDos (rewritten for this pack, no code copied).
 
@@ -11,19 +11,19 @@ Combat timer, anti combat log and PvP / PvE days. Stable Script API only (`@mine
 
 | Module | Default | What it does |
 | --- | --- | --- |
-| `combat` | on | Master switch. Off: nobody is tagged and no combat rule applies |
-| `countdown` | on | Seconds left on the action bar (combat and spawn protection) |
+| `combat` | off | Master switch. Off: nobody is tagged and no combat rule applies |
+| `countdown` | off | Seconds left on the action bar (combat and spawn protection) |
 | `reminder` | off | Chat reminder while in combat, every 10 to 300 seconds (default 60) |
 | `mobs` | off | A hostile mob hitting a player, or a player hitting a hostile mob, also starts combat |
-| `claim_block` | on | Sets the tag `zc:combat_noclaim` while in combat. AdminTools keeps players with that tag out of claims. Without AdminTools nothing is blocked |
-| `elytra` | on | No elytra in combat: every 2 ticks it is moved to the inventory (or the off hand when the inventory is full). Using an elytra item, or a firework while gliding, is cancelled. Also covers the ArmoredElytras items (`rme:*`) |
+| `claim_block` | off | Sets the tag `zc:combat_noclaim` while in combat. AdminTools keeps players with that tag out of claims. Without AdminTools nothing is blocked |
+| `elytra` | off | No elytra in combat: every 2 ticks it is moved to the inventory (or the off hand when the inventory is full). Using an elytra item, or a firework while gliding, is cancelled. Also covers the ArmoredElytras items (`rme:*`) |
 | `no_teleport` | off | No ender pearls or chorus fruit in combat, and any jump of more than 20 blocks (or into another dimension) is sent back |
-| `crystal_pvp` | on | End crystals and respawn anchors are allowed in combat. Off: no end crystals on obsidian or bedrock, no respawn anchors outside the Nether |
-| `potions` | on | Potions are allowed in combat. Off: drinking or throwing potions is cancelled |
-| `kill_logout` | on | A player who logs out while in combat is killed at once. If the player is already gone by then, they are killed when they next join (within 60 minutes) |
+| `crystal_pvp` | off | End crystals and respawn anchors are allowed in combat. Off: no end crystals on obsidian or bedrock, no respawn anchors outside the Nether |
+| `potions` | off | Potions are allowed in combat. Off: drinking or throwing potions is cancelled |
+| `kill_logout` | off | A player who logs out while in combat is killed at once. If the player is already gone by then, they are killed when they next join (within 60 minutes) |
 | `drop_on_logout` | off | If a combat logger is already gone, their items and XP drop at the logout spot at once, and are taken from them when they join again (so nothing is doubled). The dropped items carry the tag `zc:keep_drop`, so ZephyCube Log's `anti_crash_drop` keeps them |
-| `safezones` | on | Safezones: boxes where players cannot be hurt by players (unless already in combat, so nobody can run into one to escape a fight) and/or where non-staff cannot break or place blocks, empty or pour buckets, or light fires |
-| `item_blacklist` | on | Blacklisted items are removed from every player's inventory and armor once a second (not from staff). The list starts empty |
+| `safezones` | off | Safezones: boxes where players cannot be hurt by players (unless already in combat, so nobody can run into one to escape a fight) and/or where non-staff cannot break or place blocks, empty or pour buckets, or light fires |
+| `item_blacklist` | off | Blacklisted items are removed from every player's inventory and armor once a second (not from staff). The list starts empty |
 | `pvp_days` | off | PvP / PvE days, see below |
 
 Other settings (in the menu): combat length 5 to 300 seconds; ban after combat logging, 0 (off) to 10,080 minutes (a banned player who joins is kicked until it ends; staff are never kicked); spawn protection after being killed by a player, 0 (off) to 600 seconds, default 30.
