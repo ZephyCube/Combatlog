@@ -37,15 +37,15 @@ const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
 
 const DEFAULTS = {
     // combat tag
-    combat: true, seconds: 20, countdown: true, reminder: false, reminderEvery: 60, mobs: false, claimBlock: true,
+    combat: false, seconds: 20, countdown: false, reminder: false, reminderEvery: 60, mobs: false, claimBlock: false,
     // rules while in combat
-    elytra: true, noTeleport: false, crystals: true, potions: true, noFreeze: false,
+    elytra: false, noTeleport: false, crystals: false, potions: false, noFreeze: false,
     // combat logging
-    killLogout: true, dropOnLogout: false, banMinutes: 0, spawnProt: 30, loggerNpc: false, npcSeconds: 30,
+    killLogout: false, dropOnLogout: false, banMinutes: 0, spawnProt: 30, loggerNpc: false, npcSeconds: 30,
     // kill streaks and bounties
-    streaks: true, bounties: true,
+    streaks: false, bounties: false,
     // areas and items
-    safezones: true, blacklist: true,
+    safezones: false, blacklist: false,
     // PvP / PvE days
     pvpDays: false, pvpWeekdays: [false, false, false, false, false, false, false], tz: 8, toggleDelay: 30,
 };
