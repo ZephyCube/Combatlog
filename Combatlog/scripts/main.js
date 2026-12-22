@@ -230,6 +230,7 @@ world.beforeEvents.entityHurt.subscribe((ev) => {
         let why;
         if (S.spawnProt > 0 && isProtected(v)) why = `${v.name} has spawn protection.`;
         else if (!inCombat(v) && zoneAt(v.dimension.id, v.location, "pvp")) why = `${v.name} is in a safezone.`;
+        else if (!inCombat(a) && zoneAt(a.dimension.id, a.location, "pvp")) why = "You cannot fight from inside a safezone.";
         else if (isPveDay() && !(mayFightOnPveDay(a) && mayFightOnPveDay(v))) {
             why = mayFightOnPveDay(a) ? `It is a PvE day and ${v.name} has PvP off.` : "It is a PvE day: turn PvP on with /zc:combat on to fight players who also have it on.";
         }
@@ -352,12 +353,15 @@ world.beforeEvents.playerBreakBlock.subscribe((ev) => {
     } catch { }
 });
 // buckets and fire are not block placements: block them in build safezones before they happen
+// Shulker boxes and beds are also stopped before they are placed: taking a placed shulker box back would lose what is
+// inside it, and removing one half of a placed bed can leave the other half behind.
 const NO_BUILD_ITEMS = ["minecraft:flint_and_steel", "minecraft:fire_charge"];
+const NO_PLACE = /(shulker_box|(:|_)bed)$/;
 const FACE = { Up: [0, 1, 0], Down: [0, -1, 0], North: [0, 0, -1], South: [0, 0, 1], West: [-1, 0, 0], East: [1, 0, 0] };
 world.beforeEvents.playerInteractWithBlock.subscribe((ev) => {
     try {
         const id = ev.itemStack?.typeId ?? "";
-        if (!(id.endsWith("_bucket") || id === "minecraft:bucket" || NO_BUILD_ITEMS.includes(id))) return;
+        if (!(id.endsWith("_bucket") || id === "minecraft:bucket" || NO_BUILD_ITEMS.includes(id) || NO_PLACE.test(id))) return;
         const p = ev.player, b = ev.block, d = FACE[ev.blockFace] ?? [0, 0, 0];
         if (isStaff(p)) return;
         const l = b.location, next = { x: l.x + d[0], y: l.y + d[1], z: l.z + d[2] };
@@ -686,17 +690,9 @@ function spawnLoggerNpc(d) {
         return;
     }
     try { e.addTag(NPC_TAG); } catch { }
-    // show the player's armor on the stand (the items are dropped by the script, not by the stand)
-    const equipped = new Set();
-    try {
-        const eq = e.getComponent("minecraft:equippable");
-        const armorIds = (it) => it?.typeId ?? "";
-        for (const [slot, part] of [[EquipmentSlot.Head, /helmet|_head|skull|turtle|pumpkin/], [EquipmentSlot.Chest, /chestplate|elytra/], [EquipmentSlot.Legs, /leggings/], [EquipmentSlot.Feet, /boots/]]) {
-            const i = d.items.findIndex((it, k) => !equipped.has(k) && part.test(armorIds(it)));
-            if (i >= 0) { try { eq?.setEquipment(slot, d.items[i]); equipped.add(i); } catch { } }
-        }
-    } catch { }
-    const n = { ...d, entity: e, until: Date.now() + S.npcSeconds * 1000, equipped };
+    // The stand never wears or holds the player's items: anything put on it could be taken off it (a copy), also from a
+    // stand left behind in an unloaded chunk.
+    const n = { ...d, entity: e, until: Date.now() + S.npcSeconds * 1000 };
     npcs.set(e.id, n);
     npcName(n);
     audit(d.name, "logged out in combat", "", `left a stand-in for ${S.npcSeconds}s`);
@@ -732,10 +728,9 @@ world.beforeEvents.entityHurt.subscribe((ev) => {
         if (n.hp <= 0) npcKilled(n, killer); else npcName(n);
     });
 });
-world.afterEvents.entityDie.subscribe((ev) => { // /kill, the void...: the stand is gone, its armor may have dropped
+world.afterEvents.entityDie.subscribe((ev) => { // /kill, the void...: the stand is gone
     const n = npcs.get(ev.deadEntity?.id);
     if (!n) return;
-    n.items = n.items.filter((_, i) => !n.equipped.has(i));
     npcKilled(n, ev.damageSource?.damagingEntity);
 });
 system.runInterval(() => {
@@ -748,10 +743,22 @@ system.runInterval(() => {
         } else npcName(n);
     }
 }, 20);
-// left over from before a restart: remove (the player keeps their items)
+// nobody may dress, undress or use a stand
+world.beforeEvents.playerInteractWithEntity.subscribe((ev) => {
+    try { if (ev.target.hasTag(NPC_TAG)) ev.cancel = true; } catch { }
+});
+// left over from before a restart, or from a chunk that unloaded: remove it (the player keeps their items)
+function removeStray(e) {
+    try {
+        if (!e.isValid || !e.hasTag(NPC_TAG) || npcs.has(e.id)) return;
+        try { const eq = e.getComponent("minecraft:equippable"); for (const slot of NPC_SLOTS) eq?.setEquipment(slot, undefined); } catch { }
+        e.remove();
+    } catch { }
+}
+world.afterEvents.entityLoad.subscribe(({ entity }) => { system.run(() => removeStray(entity)); });
 system.runTimeout(() => {
     for (const id of ["minecraft:overworld", "minecraft:nether", "minecraft:the_end"]) {
-        try { for (const e of world.getDimension(id).getEntities({ tags: [NPC_TAG] })) if (!npcs.has(e.id)) { try { e.getComponent("minecraft:equippable") && NPC_SLOTS.forEach((sl) => e.getComponent("minecraft:equippable").setEquipment(sl, undefined)); } catch { } e.remove(); } } catch { }
+        try { for (const e of world.getDimension(id).getEntities({ tags: [NPC_TAG] })) removeStray(e); } catch { }
     }
 }, 100);
 world.afterEvents.playerSpawn.subscribe((ev) => { // back before the time ran out: the stand goes, nothing happens
@@ -819,10 +826,16 @@ world.afterEvents.playerSpawn.subscribe((ev) => {
     if (!ev.initialSpawn) return;
     const all = readPayouts(), k = ev.player.name.toLowerCase();
     if (!all[k]) return;
-    const list = all[k];
-    delete all[k];
-    writeJson(PAYKEY, all, Object.keys(all).length === 0);
-    system.runTimeout(() => { giveItems(ev.player, list); say(ev.player, "§eA bounty you paid for was cleared: your items were given back."); }, 40);
+    system.runTimeout(() => {
+        if (!ev.player.isValid) return; // left again at once: still owed
+        const owed = readPayouts();
+        const list = owed[k];
+        if (!list) return;
+        delete owed[k];
+        writeJson(PAYKEY, owed, Object.keys(owed).length === 0);
+        giveItems(ev.player, list);
+        say(ev.player, "§eA bounty you paid for was cleared: your items were given back.");
+    }, 40);
 });
 system.beforeEvents.startup.subscribe((init) => {
     const reg = init.customCommandRegistry;
@@ -880,6 +893,8 @@ system.beforeEvents.startup.subscribe((init) => {
         let plain = !it.nameTag && !(it.getLore?.() ?? []).length;
         try { const en = it.getComponent("minecraft:enchantable"); if (en && en.getEnchantments().length) plain = false; } catch { }
         try { if (it.getComponent("minecraft:durability")) plain = false; } catch { } // tools and armor
+        // anything carrying data (shulker boxes, bundles, books, maps, tipped arrows) would come back empty or changed
+        try { const one = it.clone(); one.amount = 1; if (!(it.maxAmount > 1) || !one.isStackableWith(new ItemStack(it.typeId, 1))) plain = false; } catch { plain = false; }
         if (!plain || blacklist.includes(it.typeId)) return fail("Only plain stackable items (diamonds, emeralds, ingots...) can be a bounty: no tools, armor, enchanted or named items.");
         const id = it.typeId, n = it.amount, by = src.name.toLowerCase(), tname = tp.name;
         system.run(() => {
@@ -905,9 +920,27 @@ world.afterEvents.playerLeave.subscribe((ev) => {
 function kick(p, reason) {
     try { world.getDimension("minecraft:overworld").runCommand(`kick "${p.name.replace(/"/g, '\\"')}" ${reason}`); } catch { }
 }
+// takes away everything whose copy already dropped where the player logged out
+function emptyLogger(p) {
+    try {
+        const inv = p.getComponent("minecraft:inventory")?.container;
+        if (!inv) return false;
+        inv.clearAll();
+        const eq = p.getComponent("minecraft:equippable");
+        for (const slot of [EquipmentSlot.Head, EquipmentSlot.Chest, EquipmentSlot.Legs, EquipmentSlot.Feet, EquipmentSlot.Offhand]) eq?.setEquipment(slot, undefined);
+        try { p.getComponent("minecraft:cursor_inventory")?.clear(); } catch { }
+        try { p.resetLevel(); } catch { }
+        return true;
+    } catch { return false; }
+}
 world.afterEvents.playerSpawn.subscribe((ev) => {
     if (!ev.initialSpawn) return;
     const p = ev.player;
+    // At once, not after the delay below: a second is enough to throw or stash the copies. This has no time limit and
+    // does not depend on the switches: the items are already on the ground (or in someone else's inventory).
+    const owed = readPending();
+    const mine = owed[p.name.toLowerCase()];
+    if (mine?.clear && emptyLogger(p)) { owed[p.name.toLowerCase()] = { t: Date.now(), clear: false, kill: true }; writePending(owed); }
     system.runTimeout(() => {
         try {
             if (!p.isValid) return;
@@ -927,15 +960,8 @@ world.afterEvents.playerSpawn.subscribe((ev) => {
             delete o[k];
             writePending(o);
             const t = typeof entry === "number" ? entry : entry.t;
-            if (!(S.killLogout || S.loggerNpc) || Date.now() - t >= PENDING_MAX_AGE) return;
-            if (entry?.clear) { // the items were dropped when they left: take them away before the kill so nothing doubles
-                try { p.getComponent("minecraft:inventory")?.container?.clearAll(); } catch { }
-                try {
-                    const eq = p.getComponent("minecraft:equippable");
-                    for (const slot of [EquipmentSlot.Head, EquipmentSlot.Chest, EquipmentSlot.Legs, EquipmentSlot.Feet, EquipmentSlot.Offhand]) eq?.setEquipment(slot, undefined);
-                } catch { }
-                try { p.resetLevel(); } catch { }
-            }
+            if (entry?.clear) emptyLogger(p); // could not be done at once
+            else if (!entry?.kill && (!(S.killLogout || S.loggerNpc) || Date.now() - t >= PENDING_MAX_AGE)) return;
             say(p, "§cYou logged out in combat.");
             p.kill();
         } catch { }
