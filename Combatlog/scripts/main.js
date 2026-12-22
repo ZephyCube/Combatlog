@@ -1,6 +1,6 @@
 import { tagged } from "./style.js";
 import {
-    world, system, EquipmentSlot, PlayerPermissionLevel, ItemStack, BlockVolume,
+    world, system, EquipmentSlot, PlayerPermissionLevel, ItemStack, BlockVolume, ScriptEventSource,
     CommandPermissionLevel, CustomCommandStatus, CustomCommandParamType
 } from "@minecraft/server";
 import { ActionFormData, ModalFormData, FormCancelationReason } from "@minecraft/server-ui";
@@ -92,7 +92,8 @@ function saveSettings() { try { world.setDynamicProperty(SKEY, JSON.stringify(S)
 function readJson(key, fallback) {
     try { const v = world.getDynamicProperty(key); return typeof v === "string" ? JSON.parse(v) : fallback; } catch { return fallback; }
 }
-function writeJson(key, v, empty) { try { world.setDynamicProperty(key, empty ? undefined : JSON.stringify(v)); } catch { } }
+// false = not saved (a world property holds at most 32767 bytes)
+function writeJson(key, v, empty) { try { world.setDynamicProperty(key, empty ? undefined : JSON.stringify(v)); return true; } catch { return false; } }
 
 let zones = [];
 let blacklist = [];
@@ -113,8 +114,8 @@ const killedByPlayer = new Set(); // player ids that died to a player and have n
 function isStaff(p) {
     try {
         if (p.hasTag("admin") || p.hasTag("moderator") || p.hasTag("mod")) return true;
-        const lvl = p.playerPermissionLevel;
-        return lvl !== undefined && lvl !== PlayerPermissionLevel.Member && lvl !== PlayerPermissionLevel.Visitor;
+        // "Custom" permissions (one ability switched) do not make a player staff
+        return p.playerPermissionLevel === PlayerPermissionLevel.Operator || Number(p.commandPermissionLevel) >= CommandPermissionLevel.GameDirectors;
     } catch { return false; }
 }
 function exempt(p) {
@@ -352,6 +353,20 @@ world.beforeEvents.playerBreakBlock.subscribe((ev) => {
         system.run(() => sayOnce(p, "build", "§cYou cannot break blocks in this safezone.", 20));
     } catch { }
 });
+// Harvest (Vein Miner, Tree Capitator) and Harvest Hammers break extra blocks by script, which the event above never
+// sees: they ask here first (see claims.js in those packs). "1" = the player may break that block.
+const breakReady = () => { try { system.sendScriptEvent("zc:breakcheck_ready", "combatlog"); } catch { } };
+system.run(breakReady);
+system.afterEvents.scriptEventReceive.subscribe((ev) => {
+    if (ev.sourceType !== ScriptEventSource.Server) return; // only scripts, never /scriptevent
+    if (ev.id === "zc:breakcheck_ping") { breakReady(); return; }
+    if (ev.id !== "zc:breakcheck") return;
+    try {
+        const m = JSON.parse(ev.message), p = world.getEntity(m.p), free = !!p && isStaff(p);
+        const ok = m.b.map(([x, y, z]) => (free || (p && !zoneAt(m.d, { x, y, z }, "build")) ? "1" : "0")).join("");
+        system.sendScriptEvent("zc:breakcheck_reply", JSON.stringify({ i: m.i, from: "combatlog", ok }));
+    } catch { }
+}, { namespaces: ["zc"] });
 // buckets and fire are not block placements: block them in build safezones before they happen
 // Shulker boxes and beds are also stopped before they are placed: taking a placed shulker box back would lose what is
 // inside it, and removing one half of a placed bed can leave the other half behind.
@@ -491,7 +506,7 @@ world.afterEvents.playerCraftRecipe?.subscribe((ev) => {
 // - if its grid would make a blacklisted item, the ingredients are taken out and dropped next to it;
 // - a blacklisted item it already pushed out (on the ground or in a container touching it) is removed.
 const CRAFTER = "minecraft:crafter";
-const CRAFTER_MAX = 1024;
+const CRAFTER_MAX = 700; // more would not fit in one world property
 const SIDES = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 const ckey = (b) => `${b.dimension.id}|${b.location.x}|${b.location.y}|${b.location.z}`;
 let craftersDirty = false;
@@ -628,6 +643,19 @@ function writeBans(o) {
     writeJson(BANKEY, o, Object.keys(o).length === 0);
 }
 
+// drops the items and XP. True once anything dropped: then the player's own copy has to go, or it would be a dupe.
+function dropAll(dimId, loc, items, level) {
+    let dropped = false;
+    try {
+        const dim = world.getDimension(dimId);
+        for (const it of items) {
+            // tagged so anti-dupe packs (Essentials anti_crash_drop) keep them
+            try { const e = dim.spawnItem(it, loc); dropped = true; e?.addTag("zc:keep_drop"); } catch { }
+        }
+        if (dropped || !items.length) for (let i = 0; i < Math.min(100, level * 7); i++) dim.spawnEntity("minecraft:xp_orb", loc);
+    } catch { }
+    return dropped;
+}
 world.beforeEvents.playerLeave.subscribe(({ player }) => {
     try {
         if (!S.combat || !(S.killLogout || S.loggerNpc) || !inCombat(player) || exempt(player)) { combat.delete(player.id); return; }
@@ -657,13 +685,7 @@ world.beforeEvents.playerLeave.subscribe(({ player }) => {
             if (!killed) { // the player is already gone: drop now (optional) and punish the moment they join again
                 let dropped = false;
                 if (S.dropOnLogout && items.length) {
-                    try {
-                        const dim = world.getDimension(dimId);
-                        // tagged so anti-dupe packs (ZephyCube Log anti_crash_drop) keep them
-                        for (const it of items) { const e = dim.spawnItem(it, loc); try { e?.addTag("zc:keep_drop"); } catch { } }
-                        for (let i = 0; i < Math.min(100, level * 7); i++) dim.spawnEntity("minecraft:xp_orb", loc);
-                        dropped = true;
-                    } catch { }
+                    dropped = dropAll(dimId, loc, items, level);
                 }
                 const o = readPending();
                 o[name.toLowerCase()] = { t: Date.now(), clear: dropped };
@@ -705,13 +727,10 @@ function clearNpc(n) {
     try { n.entity.remove(); } catch { }
 }
 function npcKilled(n, killer) {
-    const dim = n.entity.dimension, loc = { ...n.entity.location };
+    const dimId = n.entity.dimension.id, loc = { ...n.entity.location };
     clearNpc(n);
-    try {
-        for (const it of n.items) { const e = dim.spawnItem(it, loc); try { e?.addTag("zc:keep_drop"); } catch { } }
-        for (let i = 0; i < Math.min(100, n.level * 7); i++) dim.spawnEntity("minecraft:xp_orb", loc);
-    } catch { }
-    const o = readPending(); o[n.name.toLowerCase()] = { t: Date.now(), clear: true }; writePending(o);
+    const dropped = dropAll(dimId, loc, n.items, n.level);
+    const o = readPending(); o[n.name.toLowerCase()] = { t: Date.now(), clear: dropped || !n.items.length }; writePending(o);
     if (S.banMinutes > 0) { const b = readBans(); b[n.id] = Date.now() + S.banMinutes * 60000; writeBans(b); }
     audit(n.name, "combat logger stand-in killed", killer?.name ?? "", S.banMinutes > 0 ? `banned for ${fmt(S.banMinutes * 60)}` : "");
     try { world.sendMessage(tagged(`§c${n.name}'s stand-in was killed${killer?.name ? ` by ${killer.name}` : ""}: their items dropped${S.banMinutes > 0 ? ` and they are banned for ${fmt(S.banMinutes * 60)}` : ""}.`)); } catch { }
@@ -805,7 +824,7 @@ function onPlayerKill(killer, victim) {
         const all = readBounties(), k = victim.name.toLowerCase(), b = all[k];
         if (b && b.items.length) {
             delete all[k];
-            writeJson(BOUNTYKEY, all, Object.keys(all).length === 0);
+            if (!writeJson(BOUNTYKEY, all, Object.keys(all).length === 0)) return;
             giveItems(killer, b.items);
             audit(killer, "claimed a bounty", victim.name, bountyText(b));
             try { world.sendMessage(tagged(`§6${killer.name} claimed the bounty on ${victim.name}: ${bountyText(b)}.`)); } catch { }
@@ -832,7 +851,7 @@ world.afterEvents.playerSpawn.subscribe((ev) => {
         const list = owed[k];
         if (!list) return;
         delete owed[k];
-        writeJson(PAYKEY, owed, Object.keys(owed).length === 0);
+        if (!writeJson(PAYKEY, owed, Object.keys(owed).length === 0)) return;
         giveItems(ev.player, list);
         say(ev.player, "§eA bounty you paid for was cleared: your items were given back.");
     }, 40);
@@ -861,24 +880,31 @@ system.beforeEvents.startup.subscribe((init) => {
         if (!name) return fail(`Usage: /zc:bounty ${action} <player>`);
         if (action === "clear") {
             if (src?.typeId === "minecraft:player" && !isStaff(src)) return fail("Only staff can clear a bounty.");
-            const b = all[name.toLowerCase()];
-            if (!b) return fail(`There is no bounty on ${name}.`);
+            const key = name.toLowerCase();
+            if (!all[key]) return fail(`There is no bounty on ${name}.`);
+            const by = src ?? origin.initiator;
             system.run(() => {
-                delete all[name.toLowerCase()];
-                writeJson(BOUNTYKEY, all, Object.keys(all).length === 0);
+                const all = readBounties(), b = all[key]; // read again: it may be claimed or cleared since
+                if (!b) return;
                 const pay = readPayouts();
                 const online = new Map(world.getAllPlayers().map((p) => [p.name.toLowerCase(), p]));
-                const per = {};
+                const per = {}, give = [];
                 for (const x of b.items) (per[x.by] ??= []).push({ id: x.id, n: x.n });
                 for (const [by, list] of Object.entries(per)) {
                     const p = online.get(by);
-                    if (p) { giveItems(p, list); say(p, `§eThe bounty on ${b.name} was cleared: your items were given back.`); }
+                    if (p) give.push([p, list]);
                     else (pay[by] ??= []).push(...list);
                 }
-                writeJson(PAYKEY, pay, Object.keys(pay).length === 0);
+                // save what is owed first: if that fails, nothing changes
+                delete all[key];
+                if (!writeJson(PAYKEY, pay, Object.keys(pay).length === 0) || !writeJson(BOUNTYKEY, all, Object.keys(all).length === 0)) {
+                    if (src?.typeId === "minecraft:player") say(src, "§cThe bounty could not be cleared: too many refunds are waiting for offline players.");
+                    return;
+                }
+                for (const [p, list] of give) { giveItems(p, list); say(p, `§eThe bounty on ${b.name} was cleared: your items were given back.`); }
+                audit(by, "cleared a bounty", b.name, bountyText(b));
             });
-            audit(src ?? origin.initiator, "cleared a bounty", b.name, bountyText(b));
-            return ok(`The bounty on ${b.name} was cleared and the items go back to who paid them.`);
+            return ok(`Clearing the bounty on ${all[key].name}: the items go back to who paid them.`);
         }
         // add
         if (src?.typeId !== "minecraft:player") return fail("Only players can put up a bounty.");
@@ -900,11 +926,12 @@ system.beforeEvents.startup.subscribe((init) => {
         system.run(() => {
             const cur = inv.getItem(slot);
             if (!cur || cur.typeId !== id || cur.amount !== n) return; // changed in the meantime
-            inv.setItem(slot, undefined);
             const a = readBounties();
             const b = (a[tname.toLowerCase()] ??= { name: tname, items: [] });
             mergeItems(b.items, id, n, by);
-            writeJson(BOUNTYKEY, a, false);
+            // take the items only once the bounty is saved
+            if (!writeJson(BOUNTYKEY, a, false)) { say(src, "§cThere are too many bounties right now, so yours was not added. You keep your items."); return; }
+            inv.setItem(slot, undefined);
             try { world.sendMessage(tagged(`§6${src.name} put ${n}x ${id.replace("minecraft:", "")} on ${tname}'s head. Bounty now: ${bountyText(b)}.`)); } catch { }
         });
         return ok(`Putting ${n}x ${id.replace("minecraft:", "")} on ${tname}.`);
